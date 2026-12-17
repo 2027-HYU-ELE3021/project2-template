@@ -1,3 +1,5 @@
+#include "param.h"
+
 // Physical memory layout
 
 // qemu -machine virt is set up like this,
@@ -55,9 +57,18 @@
 // Address zero first:
 //   text
 //   original data and bss
-//   fixed-size stack
+//   fixed-size stack (for group_leader)
 //   expandable heap
 //   ...
-//   TRAPFRAME (p->trapframe, used by the trampoline)
+//   USERTOP                                <- top of user memory (sz cap)
+//   ... (NTHREAD - 1 thread stack slots) ...
+//   USTACKTOP (Top of thread's user stacks)
+//   ... (NTHREAD - 1 thread trapframes) ...
+//   TRAPFRAME (group leader trapframe)
 //   TRAMPOLINE (the same page as in the kernel)
 #define TRAPFRAME (TRAMPOLINE - PGSIZE)
+
+#define USTACKTOP (TRAPFRAME - (NTHREAD - 1) * PGSIZE)
+
+// Top of user memory.
+#define USERTOP (USTACKTOP - (NTHREAD - 1) * ((USERSTACK + 1) * PGSIZE))

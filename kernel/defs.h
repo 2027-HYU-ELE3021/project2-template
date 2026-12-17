@@ -3,6 +3,7 @@ struct buf;
 struct context;
 struct file;
 struct inode;
+struct mm_struct;
 struct pipe;
 struct proc;
 struct spinlock;
@@ -81,7 +82,8 @@ void            printkinit(void);
 // proc.c
 int             cpuid(void);
 void            kexit(int);
-int             kfork(void);
+int             kclone(uint64 fn, uint64 arg, int flags);
+int             kjoin(void);
 int             growproc(int);
 void            proc_mapstacks(pagetable_t);
 pagetable_t     proc_pagetable(struct proc *);

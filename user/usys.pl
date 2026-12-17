@@ -21,7 +21,7 @@ sub entry {
     print " ret\n";
 }
 	
-entry("fork");
+entry("clone");
 entry("exit");
 entry("wait");
 entry("pipe");
@@ -43,3 +43,4 @@ entry("sbrk");
 entry("pause");
 entry("uptime");
 entry("sync");
+entry("join");

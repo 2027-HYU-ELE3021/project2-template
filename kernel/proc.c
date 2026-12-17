@@ -102,6 +102,45 @@ allocpid()
   return pid;
 }
 
+static struct mm_struct *
+mm_alloc(void)
+{
+  struct mm_struct *mm = (struct mm_struct *)kalloc();
+  if (mm == 0)
+    return 0;
+  mm->pagetable = 0;
+  mm->sz = 0;
+  mm->refcount = 1;
+  initlock(&mm->lock, "mm");
+  return mm;
+}
+
+void
+mm_get(struct mm_struct *mm)
+{
+  (void) mm;
+}
+
+void
+mm_put(struct mm_struct *mm)
+{
+  (void) mm;
+}
+
+uint64
+find_free_tf_va(pagetable_t pagetable)
+{
+  (void) pagetable;
+  return 0;
+}
+
+uint64
+find_free_ustack_va(pagetable_t pagetable)
+{
+  (void) pagetable;
+  return 0;
+}
+
 // Look in the process table for an UNUSED proc.
 // If found, initialize state required to run in the kernel,
 // and return with p->lock held.
@@ -125,16 +164,13 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
-  // Allocate a trapframe page.
-  if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
-    freeproc(p);
-    release(&p->lock);
-    return 0;
-  }
+  p->mm = 0;
+  p->group_leader = p;
+  p->tgid = p->pid;
+  p->tf_va = 0;
+  p->ustack_va = 0;
 
-  // An empty user page table.
-  p->pagetable = proc_pagetable(p);
-  if (p->pagetable == 0) {
+  if ((p->trapframe = kalloc()) == 0) {
     freeproc(p);
     release(&p->lock);
     return 0;
@@ -149,19 +185,19 @@ found:
   return p;
 }
 
-// free a proc structure and the data hanging from it,
-// including user pages.
-// p->lock must be held.
+// Free a task and release its reference to the shared address space.
+// The caller holds p->lock and has cleared any parent relationship.
 static void
 freeproc(struct proc *p)
 {
   if (p->trapframe)
     kfree((void *)p->trapframe);
   p->trapframe = 0;
-  if (p->pagetable)
-    proc_freepagetable(p->pagetable, p->sz);
-  p->pagetable = 0;
-  p->sz = 0;
+
+  if(p->mm){
+    mm_put(p->mm);
+  }
+
   p->pid = 0;
   p->name[0] = 0;
   p->chan = 0;
@@ -201,6 +237,7 @@ proc_pagetable(struct proc *p)
     return 0;
   }
 
+  p->tf_va = TRAPFRAME;
   return pagetable;
 }
 
@@ -223,6 +260,12 @@ userinit(void)
   p = allocproc();
   initproc = p;
 
+  if ((p->mm = mm_alloc()) == 0)
+    panic("userinit: mm_alloc");
+  if ((p->mm->pagetable = proc_pagetable(p)) == 0)
+    panic("userinit: proc_pagetable");
+  p->mm->sz = 0;
+
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
@@ -235,53 +278,63 @@ userinit(void)
 int
 growproc(int n)
 {
-  uint64 sz;
   struct proc *p = myproc();
+  struct mm_struct *mm = p->mm;
+  uint64 sz;
 
-  sz = p->sz;
+  acquire(&mm->lock);
+  sz = mm->sz;
   if (n > 0) {
-    if (sz + n > TRAPFRAME) {
+    if (sz + n > USERTOP) {
+      release(&mm->lock);
       return -1;
     }
-    if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
+    if ((sz = uvmalloc(mm->pagetable, sz, sz + n, PTE_W)) == 0) {
+      release(&mm->lock);
       return -1;
     }
   } else if (n < 0) {
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+    sz = uvmdealloc(mm->pagetable, sz, sz + n);
   }
-  p->sz = sz;
+  mm->sz = sz;
+  release(&mm->lock);
   return 0;
 }
 
-// Create a new process, copying the parent.
-// Sets up child kernel stack to return as if from fork() system call.
 int
-kfork(void)
+kclone(uint64 fn, uint64 arg, int flags)
 {
   int i, pid;
   struct proc *np;
   struct proc *p = myproc();
 
-  // Allocate process.
-  if ((np = allocproc()) == 0) {
+  if ((np = allocproc()) == 0)
     return -1;
+
+  if (flags & CLONE_VM) {
+    // === thread path ===
+
+  } else {
+    // === fork path ===
+    if (p != p->group_leader)
+      goto fail;
+
+    if ((np->mm = mm_alloc()) == 0)
+      goto fail;
+    if ((np->mm->pagetable = proc_pagetable(np)) == 0)
+      goto fail;
+    if (uvmcopy(p->mm->pagetable, np->mm->pagetable, p->mm->sz) < 0)
+      goto fail;
+    np->mm->sz = p->mm->sz;
+    np->group_leader = np;
+    np->tgid = np->pid;
+
+    // copy parent's user registers; child resumes after the syscall.
+    *(np->trapframe) = *(p->trapframe);
+    np->trapframe->a0 = 0;     // child's clone() returns 0
   }
 
-  // Copy user memory from parent to child.
-  if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
-    freeproc(np);
-    release(&np->lock);
-    return -1;
-  }
-  np->sz = p->sz;
-
-  // copy saved user registers.
-  *(np->trapframe) = *(p->trapframe);
-
-  // Cause fork to return 0 in the child.
-  np->trapframe->a0 = 0;
-
-  // increment reference counts on open file descriptors.
+  // === common: files, cwd, name ===
   for (i = 0; i < NOFILE; i++)
     if (p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
@@ -302,6 +355,17 @@ kfork(void)
   release(&np->lock);
 
   return pid;
+
+fail:
+  freeproc(np);
+  release(&np->lock);
+  return -1;
+}
+
+int
+kjoin(void)
+{
+  return 0;
 }
 
 // Pass p's abandoned children to init.
@@ -319,9 +383,9 @@ reparent(struct proc *p)
   }
 }
 
-// Exit the current process.  Does not return.
-// An exited process remains in the zombie state
-// until its parent calls wait().
+// Exit the current task.  Does not return.
+// An exited task remains in the zombie state until its parent calls
+// wait() (for processes) or join() (for threads).
 void
 kexit(int status)
 {
@@ -364,8 +428,10 @@ kexit(int status)
   panic("zombie exit");
 }
 
-// Wait for a child process to exit and return its pid.
-// Return -1 if this process has no children.
+// Wait for a child process (group leader) to exit and return its pid.
+// Returns -1 if this proc has no such children.
+//
+// A sibling thread is NOT a child here
 int
 kwait(uint64 addr)
 {
@@ -388,7 +454,7 @@ kwait(uint64 addr)
           // Found one.
           pid = pp->pid;
           if (addr != 0 &&
-              copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
+              copyout(p->mm->pagetable, p->mm->sz, addr, (char *)&pp->xstate,
                       sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
             release(&wait_lock);
@@ -537,7 +603,7 @@ forkret(void)
 
   // return to user space, mimicing usertrap()'s return.
   prepare_return();
-  uint64 satp = MAKE_SATP(p->pagetable);
+  uint64 satp = MAKE_SATP(p->mm->pagetable);
   uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
   ((void (*)(uint64))trampoline_userret)(satp);
 }
@@ -594,9 +660,7 @@ wakeup(void *chan)
   }
 }
 
-// Kill the process with the given pid.
-// The victim won't exit until it tries to return
-// to user space (see usertrap() in trap.c).
+// Kill all tasks in the group containing pid.
 int
 kkill(int pid)
 {
@@ -648,7 +712,7 @@ either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
 {
   struct proc *p = myproc();
   if (user_dst) {
-    return copyout(p->pagetable, p->sz, dst, src, len);
+    return copyout(p->mm->pagetable, p->mm->sz, dst, src, len);
   } else {
     memmove((char *)dst, src, len);
     return 0;
@@ -663,7 +727,7 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
 {
   struct proc *p = myproc();
   if (user_src) {
-    return copyin(p->pagetable, p->sz, dst, src, len);
+    return copyin(p->mm->pagetable, p->mm->sz, dst, src, len);
   } else {
     memmove(dst, (char *)src, len);
     return 0;
@@ -697,7 +761,8 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
-    printk("%d %s %s", p->pid, state, p->name);
+    printk("%d (tgid=%d tf_va=%lx) %s %s",
+           p->pid, p->tgid, p->tf_va, state, p->name);
     printk("\n");
   }
 }

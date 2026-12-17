@@ -12,10 +12,12 @@ int
 fetchaddr(uint64 addr, uint64 *ip)
 {
   struct proc *p = myproc();
-  if (addr >= p->sz ||
-      addr + sizeof(uint64) > p->sz) // both tests needed, in case of overflow
+  uint64 sz = p->mm->sz;
+  if (addr >= USTACKTOP ||
+      (addr < USERTOP && (addr >= sz || sz - addr < sizeof(*ip))) ||
+      (addr >= USERTOP && USTACKTOP - addr < sizeof(*ip)))
     return -1;
-  if (copyin(p->pagetable, p->sz, (char *)ip, addr, sizeof(*ip)) != 0)
+  if (copyin(p->mm->pagetable, p->mm->sz, (char *)ip, addr, sizeof(*ip)) != 0)
     return -1;
   return 0;
 }
@@ -26,7 +28,7 @@ int
 fetchstr(uint64 addr, char *buf, int max)
 {
   struct proc *p = myproc();
-  if (copyinstr(p->pagetable, p->sz, buf, addr, max) < 0)
+  if (copyinstr(p->mm->pagetable, p->mm->sz, buf, addr, max) < 0)
     return -1;
   return strlen(buf);
 }
@@ -81,7 +83,8 @@ argstr(int n, char *buf, int max)
 }
 
 // Prototypes for the functions that handle system calls.
-extern uint64 sys_fork(void);
+extern uint64 sys_clone(void);
+extern uint64 sys_join(void);
 extern uint64 sys_exit(void);
 extern uint64 sys_wait(void);
 extern uint64 sys_pipe(void);
@@ -108,7 +111,7 @@ extern uint64 sys_sync(void);
 // to the function that handles the system call.
 static uint64 (*syscalls[])(void) = {
   // clang-format off
-  [SYS_fork]    = sys_fork,
+  [SYS_clone]   = sys_clone,
   [SYS_exit]    = sys_exit,
   [SYS_wait]    = sys_wait,
   [SYS_pipe]    = sys_pipe,
@@ -130,6 +133,7 @@ static uint64 (*syscalls[])(void) = {
   [SYS_mkdir]   = sys_mkdir,
   [SYS_close]   = sys_close,
   [SYS_sync]    = sys_sync,
+  [SYS_join]    = sys_join,
   // clang-format on
 };
 

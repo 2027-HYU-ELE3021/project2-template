@@ -1,9 +1,12 @@
 #define SBRK_ERROR ((char *)-1)
 
+#define CLONE_VM 0x0100
+
 struct stat;
 
 // system calls
-int fork(void);
+int clone(void (*fn)(void *), void *arg, int flags);
+int join(void);
 int exit(int) __attribute__((noreturn));
 int wait(int *);
 int pipe(int *);
@@ -27,6 +30,9 @@ int uptime(void);
 int sync(void);
 
 // ulib.c
+int fork(void);
+int thread_create(void (*fn)(void *), void *arg);
+int thread_join(void);
 int stat(const char *, struct stat *);
 char *strcpy(char *, const char *);
 void *memmove(void *, const void *, int);

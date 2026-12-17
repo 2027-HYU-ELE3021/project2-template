@@ -69,7 +69,7 @@ usertrap(void)
   } else if ((which_dev = devintr()) != 0) {
     // ok
   } else if ((r_scause() == 15 || r_scause() == 13) &&
-             vmfault(p->pagetable, p->sz, r_stval(),
+             vmfault(p->mm->pagetable, p->mm->sz, r_stval(),
                      (r_scause() == 13) ? 1 : 0) != 0) {
     // page fault on lazily-allocated page
   } else {
@@ -88,7 +88,7 @@ usertrap(void)
   prepare_return();
 
   // the user page table to switch to, for trampoline.S
-  uint64 satp = MAKE_SATP(p->pagetable);
+  uint64 satp = MAKE_SATP(p->mm->pagetable);
 
   // return to trampoline.S; satp value in a0.
   return satp;
@@ -117,6 +117,12 @@ prepare_return(void)
   p->trapframe->kernel_sp = p->kstack + PGSIZE; // process's kernel stack
   p->trapframe->kernel_trap = (uint64)usertrap;
   p->trapframe->kernel_hartid = r_tp(); // hartid for cpuid()
+
+  // sscratch holds this thread's trapframe VA across user/kernel
+  // transitions. uservec will use it to locate the trapframe in
+  // the shared user page table (different threads have different
+  // tf_va values; sscratch is what makes them findable).
+  w_sscratch(p->tf_va);
 
   // set up the registers that trampoline.S's sret will use
   // to get to user space.
