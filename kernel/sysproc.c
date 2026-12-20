@@ -79,7 +79,7 @@ sys_sbrk(void)
       release(&mm->lock);
       return -1;
     }
-    if (addr + n > TRAPFRAME){
+    if (addr + n > USERTOP){
       release(&mm->lock);
       return -1;
     }

@@ -2841,9 +2841,11 @@ lazy_copyinstr(char *s)
 void
 lazy_sbrk(char *s)
 {
-  // sbrk() takes just int, so take 2^30-sized steps towards MAXVA
+  uint64 last_page = USERTOP - PGSIZE;
+
+  // Grow in int-sized steps, leaving the last heap page for sbrk().
   char *p = sbrk(0);
-  while ((uint64)p < MAXVA - (1 << 30)) {
+  while ((uint64)p < last_page - (1 << 30)) {
     p = sbrklazy(1 << 30);
     if (p == SBRK_ERROR) {
       printf("sbrklazy(%d) returned %p\n", 1 << 30, p);
@@ -2853,7 +2855,7 @@ lazy_sbrk(char *s)
     p = sbrklazy(0);
   }
 
-  int n = TRAPFRAME - PGSIZE - (uint64)p;
+  int n = last_page - (uint64)p;
 
   char *p1 = sbrklazy(n);
   if (p1 == SBRK_ERROR || p1 != p) {
@@ -2862,8 +2864,8 @@ lazy_sbrk(char *s)
   }
 
   p = sbrk(PGSIZE);
-  if (p == SBRK_ERROR || (uint64)p != TRAPFRAME - PGSIZE) {
-    printf("sbrk(%d) returned %p, not expected TRAPFRAME-PGSIZE\n", PGSIZE, p);
+  if (p == SBRK_ERROR || (uint64)p != last_page) {
+    printf("sbrk(%d) returned %p, expected %p\n", PGSIZE, p, (void *)last_page);
     exit(1);
   }
 
